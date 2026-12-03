@@ -5,6 +5,7 @@ import jwt from "@fastify/jwt"
 import rateLimit from "@fastify/rate-limit"
 
 import { db } from "../db/client.js"
+import { schemaStatements } from "../db/schema.js"
 import { authRoutes } from "../routes/auth.js"
 import { categoryRoutes } from "../routes/categories.js"
 
@@ -24,6 +25,8 @@ async function buildApp() {
 }
 
 async function initDb() {
+  // Real schema first: deleting a category also touches the products table
+  for (const statement of schemaStatements) await db.execute(statement)
   await db.execute(`CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE,
     password TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now'))

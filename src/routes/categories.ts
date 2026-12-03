@@ -2,7 +2,7 @@ import { FastifyInstance } from "fastify"
 import { db } from "../db/client.js"
 import { generateId } from "../lib/id.js"
 import { CategorySchema } from "../schemas/category.js"
-import { notFound, conflict, forbidden } from "../lib/errors.js"
+import { notFound, conflict, forbidden, isUniqueViolation } from "../lib/errors.js"
 
 export async function categoryRoutes(app: FastifyInstance) {
   const auth = { onRequest: [app.authenticate] }
@@ -26,7 +26,13 @@ export async function categoryRoutes(app: FastifyInstance) {
     if (exists.rows.length > 0) return conflict(reply, "Category name already exists")
 
     const id = generateId()
-    await db.execute({ sql: "INSERT INTO categories (id, name, description, user_id) VALUES (?, ?, ?, ?)", args: [id, name, description ?? null, userId] })
+    try {
+      await db.execute({ sql: "INSERT INTO categories (id, name, description, user_id) VALUES (?, ?, ?, ?)", args: [id, name, description ?? null, userId] })
+    } catch (err) {
+      // A concurrent request can pass the name check above; the UNIQUE constraint decides
+      if (isUniqueViolation(err)) return conflict(reply, "Category name already exists")
+      throw err
+    }
     const row = await db.execute({ sql: "SELECT * FROM categories WHERE id = ?", args: [id] })
     return reply.status(201).send(row.rows[0])
   })
@@ -53,7 +59,16 @@ export async function categoryRoutes(app: FastifyInstance) {
     if (rows.rows[0].user_id !== userId) return forbidden(reply)
 
     const { name, description } = result.data
-    await db.execute({ sql: "UPDATE categories SET name = ?, description = ? WHERE id = ?", args: [name, description ?? null, id] })
+
+    const exists = await db.execute({ sql: "SELECT id FROM categories WHERE name = ? AND user_id = ? AND id != ?", args: [name, userId, id] })
+    if (exists.rows.length > 0) return conflict(reply, "Category name already exists")
+
+    try {
+      await db.execute({ sql: "UPDATE categories SET name = ?, description = ? WHERE id = ?", args: [name, description ?? null, id] })
+    } catch (err) {
+      if (isUniqueViolation(err)) return conflict(reply, "Category name already exists")
+      throw err
+    }
     const updated = await db.execute({ sql: "SELECT * FROM categories WHERE id = ?", args: [id] })
     return reply.send(updated.rows[0])
   })
@@ -65,6 +80,11 @@ export async function categoryRoutes(app: FastifyInstance) {
     const rows = await db.execute({ sql: "SELECT user_id FROM categories WHERE id = ?", args: [id] })
     if (rows.rows.length === 0) return notFound(reply, "Category")
     if (rows.rows[0].user_id !== userId) return forbidden(reply)
+
+    // Detach products explicitly. The schema declares ON DELETE SET NULL, but
+    // SQLite only applies it when foreign key enforcement is switched on for
+    // the connection, so the route does not depend on that setting.
+    await db.execute({ sql: "UPDATE products SET category_id = NULL WHERE category_id = ?", args: [id] })
     await db.execute({ sql: "DELETE FROM categories WHERE id = ?", args: [id] })
     return reply.status(204).send()
   })

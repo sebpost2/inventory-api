@@ -2,6 +2,7 @@ import { FastifyInstance } from "fastify"
 import bcrypt from "bcryptjs"
 import { db } from "../db/client.js"
 import { generateId } from "../lib/id.js"
+import { isUniqueViolation } from "../lib/errors.js"
 import { RegisterSchema, LoginSchema } from "../schemas/auth.js"
 
 export async function authRoutes(app: FastifyInstance) {
@@ -34,7 +35,13 @@ export async function authRoutes(app: FastifyInstance) {
 
     const id = generateId()
     const hash = await bcrypt.hash(password, 10)
-    await db.execute({ sql: "INSERT INTO users (id, name, email, password) VALUES (?, ?, ?, ?)", args: [id, name, email, hash] })
+    try {
+      await db.execute({ sql: "INSERT INTO users (id, name, email, password) VALUES (?, ?, ?, ?)", args: [id, name, email, hash] })
+    } catch (err) {
+      // Two concurrent registrations can both pass the check above; the UNIQUE constraint decides
+      if (isUniqueViolation(err)) return reply.status(409).send({ error: "Email already in use" })
+      throw err
+    }
 
     const token = app.jwt.sign({ id, email }, { expiresIn: "7d" })
     return reply.status(201).send({ token, user: { id, name, email } })
